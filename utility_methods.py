@@ -1,5 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
+import matplotlib.patheffects as path_effects
 import math
 import tkinter as tk
 from tkinter import ttk
@@ -108,6 +109,10 @@ NEON_COLORS = [
 
 
 def create_smart_pie(fig, sizes, labels, total_value, title, title_color, current_font_size=9, y_threshold=0.16, theme="dark"):
+    # --- STATIC PIE EMBELLISHMENT TOGGLES ---
+    PIE_ROUNDED = True   # Softens wedge corners and slice tips with rounded joinstyle
+    PIE_SHADOW = True    # Adds a subtle drop shadow behind each pie wedge
+
     is_light = theme in ("white", "transparent")
     bg_color = "none" if theme == "transparent" else (PURE_WHITE if theme == "white" else DARK_BG)
     fg_color = CHARCOAL_TEXT if is_light else "white"
@@ -138,21 +143,37 @@ def create_smart_pie(fig, sizes, labels, total_value, title, title_color, curren
         ax.text(0, 0, "No Data Available", color=fg_color, weight="bold", ha="center")
         ax.set_title(title, color=effective_title_color, fontsize=12, weight='bold', pad=10)
         ax.axis('off')
-        return []
+        return [], -1.2
 
     # Lock the slice radius to 1.0. Because the subplot adjustments stretch the drawing box,
     # a 1.0 radius circle naturally swells outward to fill the full vertical height available.
+    wedge_style = dict(edgecolor=edge_color, linewidth=2, antialiased=True, width=None)
+    if PIE_ROUNDED:
+        wedge_style["joinstyle"] = "round"
+        wedge_style["capstyle"] = "round"
+
     wedges, _ = ax.pie(
         sizes, colors=NEON_COLORS[:len(sizes)], startangle=270, counterclock=False,
         radius=1.0,
-        wedgeprops=dict(edgecolor=edge_color, linewidth=2, antialiased=True, width=None)
+        wedgeprops=wedge_style
     )
+
+    base_shadow = [path_effects.withSimplePatchShadow(offset=(2.0, -2.5), shadow_rgbFace="black",
+                                                      alpha=0.35)] if PIE_SHADOW else []
 
     left_side_labels = []
     right_side_labels = []
     lowest_label_y = -1.2
 
     for i, w in enumerate(wedges):
+        w._base_edgecolor = edge_color
+        w._base_linewidth = 2.0
+        w._base_effects = list(base_shadow)
+        w._inside_lbl = None
+        w._inside_offset = (0.0, 0.0)
+        if base_shadow:
+            w.set_path_effects(list(base_shadow))
+
         percentage = (sizes[i] / total_value) * 100 if total_value > 0 else 0
         ang = (w.theta2 - w.theta1) / 2. + w.theta1
         y = np.sin(np.deg2rad(ang))
@@ -163,8 +184,10 @@ def create_smart_pie(fig, sizes, labels, total_value, title, title_color, curren
         if percentage >= 15.0:  # Inside-wedge text placement
             ix = w.r * 0.55 * x
             iy = w.r * 0.55 * y
-            ax.text(ix, iy, label_text, color="black", weight="bold", fontsize=current_font_size,
-                    ha='center', va='center')
+            txt_artist = ax.text(ix, iy, label_text, color="black", weight="bold", fontsize=current_font_size,
+                                 ha='center', va='center')
+            w._inside_lbl = txt_artist
+            w._inside_offset = (ix, iy)
         else:
             # Re-calibrated callout target distance to sit perfectly flush outside our larger circle
             target_y = w.r * 1.08 * y

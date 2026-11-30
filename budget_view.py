@@ -51,6 +51,8 @@ class BudgetView:
         self.tooltip_frozen = False
         self.tooltip_hint_lbl = None
         self._tip_pointer_artists = []
+        self._hovered_wedge = {"Income": None, "Expense": None}
+        self._active_tip_key = None
 
         # Seed your active session save handle to Desktop by default (overridden if a CSV is loaded from CWD)
         desktop_dir = get_user_desktop()
@@ -309,6 +311,8 @@ class BudgetView:
         # Connect interactive canvas listeners for hovers
         self.canvas_inc.mpl_connect("motion_notify_event", lambda e: self.handle_hover(e, "Income"))
         self.canvas_exp.mpl_connect("motion_notify_event", lambda e: self.handle_hover(e, "Expense"))
+        self.canvas_inc.mpl_connect("axes_leave_event", lambda e: self._reset_pie_wedges("Income"))
+        self.canvas_exp.mpl_connect("axes_leave_event", lambda e: self._reset_pie_wedges("Expense"))
 
         # Unified Click Multiplexer
         def unified_click_handler(mpl_event, chart_type):
@@ -513,21 +517,141 @@ class BudgetView:
         self._tip_pointer_artists = [line, dot]
         ax.figure.canvas.draw_idle()
 
-    def handle_hover(self, event, chart_type):
-        """Manages hovering mechanics, secures item details in public modes,
-        and preserves parent category math balance readouts perfectly.
-        """
-        # STRUCTURAL GUARD: Stand down instantly if a sanctuary zoom window is active
-        if getattr(self, 'modal_active', False) or getattr(self, 'tooltip_frozen', False):
+    def _reset_pie_wedges(self, chart_type, redraw=True):
+        """Restores all wedges on a pie chart back to their default resting geometry and styling."""
+        wedges = self.income_wedges if chart_type == "Income" else self.expense_wedges
+        canvas = self.canvas_inc if chart_type == "Income" else self.canvas_exp
+        if not wedges:
             return
 
-        if self.tooltip:
-            self.tooltip.destroy()
-            self.tooltip = None
-            self._clear_tooltip_pointer()
+        changed = self._hovered_wedge.get(chart_type) is not None
+        self._hovered_wedge[chart_type] = None
+
+        for w in wedges:
+            base_edge = getattr(w, "_base_edgecolor", DARK_EDGE)
+            base_lw = getattr(w, "_base_linewidth", 2.0)
+            base_fx = getattr(w, "_base_effects", [])
+            if (w.center != (0.0, 0.0) or w.get_alpha() not in (None, 1.0)
+                    or w.get_linewidth() != base_lw):
+                changed = True
+            w.set_center((0.0, 0.0))
+            w.set_alpha(1.0)
+            w.set_edgecolor(base_edge)
+            w.set_linewidth(base_lw)
+            w.set_zorder(2)
+            w.set_path_effects(list(base_fx))
+            if getattr(w, "_inside_lbl", None) is not None:
+                ox, oy = getattr(w, "_inside_offset", (0.0, 0.0))
+                w._inside_lbl.set_position((ox, oy))
+
+        if changed and redraw and canvas:
+            canvas.draw_idle()
+
+    def handle_hover(self, event, chart_type):
+        """Manages interactive hover embellishments (pop-out, glow, highlight border)
+        on pie wedges without triggering tooltip popups.
+        """
+        # --- INTERACTIVE HOVER EMBELLISHMENT TOGGLES ---
+        PIE_HOVER_POPOUT = True   # Shifts the hovered slice slightly outward along its center angle
+        PIE_HOVER_GLOW = True     # Adds a soft outer glow to the hovered slice and dims others slightly
+        PIE_HOVER_BORDER = True   # Highlights the hovered slice with a thicker crisp border
+
+        # STRUCTURAL GUARD: Stand down instantly if a sanctuary zoom window is active
+        if getattr(self, 'modal_active', False):
+            return
 
         if not event.inaxes:
+            self._reset_pie_wedges(chart_type)
             return
+
+        wedges = self.income_wedges if chart_type == "Income" else self.expense_wedges
+        labels = self.income_labels if chart_type == "Income" else self.expense_labels
+        canvas = self.canvas_inc if chart_type == "Income" else self.canvas_exp
+
+        hit_idx = None
+        for i, w in enumerate(wedges):
+            if i >= len(labels):
+                continue
+            contained, _ = w.contains(event)
+            if contained:
+                hit_idx = i
+                break
+
+        if hit_idx is None:
+            self._reset_pie_wedges(chart_type)
+            return
+
+        # Skip redundant redraws while the pointer stays inside the same wedge
+        if self._hovered_wedge.get(chart_type) == hit_idx:
+            return
+        self._hovered_wedge[chart_type] = hit_idx
+
+        accent_color = NEON_CYAN if chart_type == "Income" else NEON_PINK
+
+        for i, w in enumerate(wedges):
+            base_edge = getattr(w, "_base_edgecolor", DARK_EDGE)
+            base_lw = getattr(w, "_base_linewidth", 2.0)
+            base_fx = list(getattr(w, "_base_effects", []))
+
+            if i == hit_idx:
+                dx, dy = 0.0, 0.0
+                if PIE_HOVER_POPOUT:
+                    mid_rad = math.radians((w.theta1 + w.theta2) / 2.0)
+                    dx = 0.07 * math.cos(mid_rad)
+                    dy = 0.07 * math.sin(mid_rad)
+                w.set_center((dx, dy))
+                w.set_alpha(1.0)
+                w.set_zorder(5)
+
+                if PIE_HOVER_BORDER:
+                    w.set_edgecolor("white")
+                    w.set_linewidth(3.0)
+                else:
+                    w.set_edgecolor(base_edge)
+                    w.set_linewidth(base_lw)
+
+                fx = list(base_fx)
+                if PIE_HOVER_GLOW:
+                    fx.insert(0, path_effects.withStroke(linewidth=6.5, foreground=accent_color, alpha=0.45))
+                w.set_path_effects(fx)
+
+                if getattr(w, "_inside_lbl", None) is not None:
+                    ox, oy = getattr(w, "_inside_offset", (0.0, 0.0))
+                    w._inside_lbl.set_position((ox + dx, oy + dy))
+                    w._inside_lbl.set_zorder(6)
+            else:
+                w.set_center((0.0, 0.0))
+                w.set_alpha(0.58 if PIE_HOVER_GLOW else 1.0)
+                w.set_edgecolor(base_edge)
+                w.set_linewidth(base_lw)
+                w.set_zorder(2)
+                w.set_path_effects(base_fx)
+                if getattr(w, "_inside_lbl", None) is not None:
+                    ox, oy = getattr(w, "_inside_offset", (0.0, 0.0))
+                    w._inside_lbl.set_position((ox, oy))
+
+        if canvas:
+            canvas.draw_idle()
+
+    def _close_active_tooltip(self):
+        """Dismisses the active tooltip card and clears its pointer connector."""
+        self.tooltip_frozen = False
+        self._active_tip_key = None
+        self._clear_tooltip_pointer()
+        if self.tooltip:
+            try:
+                self.tooltip.destroy()
+            except Exception:
+                pass
+            self.tooltip = None
+
+    def toggle_tooltip_freeze(self):
+        if self.tooltip_frozen or self.tooltip:
+            self._close_active_tooltip()
+
+    def _open_wedge_tooltip(self, event, chart_type, wedge_idx):
+        """Builds and displays a draggable, pointer-linked tooltip card for a clicked wedge."""
+        self._close_active_tooltip()
 
         current_profile = self.view_profile_var.get()
         if current_profile == "Silence All Tooltips":
@@ -536,226 +660,199 @@ class BudgetView:
         wedges = self.income_wedges if chart_type == "Income" else self.expense_wedges
         labels = self.income_labels if chart_type == "Income" else self.expense_labels
         sizes = self.income_sizes if chart_type == "Income" else self.expense_sizes
+        if wedge_idx >= len(wedges) or wedge_idx >= len(labels):
+            return
 
-        for i, w in enumerate(wedges):
-            if i >= len(labels): continue
-            contained, _ = w.contains(event)
-            if contained:
-                mid_rad = math.radians((w.theta1 + w.theta2) / 2.0)
-                cx, cy = w.center
-                wedge_anchor = (
-                    cx + 0.25 * w.r * math.cos(mid_rad),  # 0.25 is the fraction of the radius away from wedge point
-                    cy + 0.25 * w.r * math.sin(mid_rad),  # to place the anchor of the tooltip connector
-                )
-                target_ax = event.inaxes
+        w = wedges[wedge_idx]
+        mid_rad = math.radians((w.theta1 + w.theta2) / 2.0)
+        cx, cy = w.center
+        wedge_anchor = (
+            cx + 0.25 * w.r * math.cos(mid_rad),  # 0.25 is the fraction of the radius away from wedge point
+            cy + 0.25 * w.r * math.sin(mid_rad),  # to place the anchor of the tooltip connector
+        )
+        target_ax = event.inaxes
+        hovered_label = labels[wedge_idx]
+        expected_total = sizes[wedge_idx]
 
-                hovered_label = labels[i]
-                expected_total = sizes[i]
-
-                sub_list = []
-                display_cat_name = hovered_label
-                raw_category_key = hovered_label
-
-                for raw_key, items in self.subcategories.items():
-                    if hovered_label == raw_key or hovered_label == self.clean_label_text(raw_key):
-                        sub_list = items
-                        display_cat_name = self.clean_label_text(raw_key)
-                        raw_category_key = raw_key
-                        break
-
-                # Identify if this category contains sensitive compensation information
-                is_sensitive = any(
-                    token in raw_category_key.upper() for token in ["SALARY", "BENEFIT", "CLERGY", "LAY MIN"])
-
-                # FLAG SEPARATION: Determine whether to show item lines vs showing the overall category math
-                show_breakdown_rows = True
-                if current_profile == "Public Mode (Hide Salaries)" and is_sensitive:
-                    show_breakdown_rows = False
-
-                # Always calculate the true totals from the dataset, completely independent of view locks
-                total_entered = sum(v for _, v in sub_list)
-                remainder = expected_total - total_entered
-
-                max_lbl_len = 13
-                cleaned_subs = []
-                if sub_list:
-                    for sub_lbl, sub_val in sub_list:
-                        c_lbl = self.clean_label_text(sub_lbl)
-                        cleaned_subs.append((c_lbl, sub_val))
-                        if show_breakdown_rows:
-                            max_lbl_len = max(max_lbl_len, len(c_lbl))
-
-                # VERTICALLY ALIGNED DOT-LEADER GRID FOR STANDARD TOOLTIP CARDS
-                max_val_len = len(f"${int(remainder if show_breakdown_rows else expected_total):,}")
-                if show_breakdown_rows and cleaned_subs:
-                    for _, sub_val in cleaned_subs:
-                        max_val_len = max(max_val_len, len(f"${int(sub_val):,}"))
-
-                total_line_width = max_lbl_len + max_val_len + 8
-                # Master repeating pattern (" . . . .") where odd indices are always dots
-                master_grid = (" ." * ((total_line_width // 2) + 2))[:total_line_width]
-                body_text = ""
-
-                def format_aligned_row(lbl, val_str):
-                    start_idx = len(lbl) + 1
-                    end_idx = total_line_width - len(val_str) - 1
-                    # Slice exact vertical column positions from the master grid
-                    leader_slice = master_grid[start_idx:end_idx] if end_idx > start_idx else ""
-                    return f"{lbl} {leader_slice} {val_str}"
-
-                if show_breakdown_rows and cleaned_subs:
-                    for sub_lbl, sub_val in cleaned_subs:
-                        body_text += format_aligned_row(sub_lbl, f"${int(sub_val):,}") + "\n"
-
-                rem_str = f"${int(remainder if show_breakdown_rows else expected_total):,}"
-                lbl_str = "Other Balance" if show_breakdown_rows else "Category Total"
-                body_text += format_aligned_row(lbl_str, rem_str)
-
-                # PROFILE-AWARE DYNAMIC USER INVITATION TEXT GENERATOR
-                if current_profile == "Public Mode (Hide Salaries)" and is_sensitive:
-                    # Editing is locked for sensitive rows in public mode, offer pin and zoom
-                    action_prompt = "[Left-Click to Pin | Right-Click to Zoom]"
-                else:
-                    # Offer pin, full editing, and zoom mechanics for standard workflows
-                    action_prompt = "[Left-Click to Pin | Double-Click to Edit | Right-Click to Zoom]"
-
-                border_color = NEON_CYAN if chart_type == "Income" else NEON_PINK
-
-                self.tooltip = tk.Toplevel(self.root)
-                self.tooltip.wm_overrideredirect(True)
-                self.tooltip.configure(bg=SILVER_TEXT, highlightbackground=border_color, highlightcolor=border_color,
-                                       highlightthickness=2, bd=0)
-
-                header_lbl = tk.Label(self.tooltip, text=f"--- {display_cat_name} Ledger ---", bg=SILVER_TEXT,
-                                      fg=CHARCOAL_TEXT, font=('Arial', 10, 'bold'), padx=10)
-                header_lbl.pack(fill="x", pady=(8, 4))
-
-                body_lbl = tk.Label(self.tooltip, text=body_text, bg=SILVER_TEXT, fg=CHARCOAL_TEXT,
-                                    font=('Consolas', 9, 'bold'), justify="left", padx=10)
-                body_lbl.pack(fill="x", pady=(0, 4))
-
-                self.tooltip_hint_lbl = tk.Label(self.tooltip, text=action_prompt, bg=SILVER_TEXT,
-                                                 fg=AXIS_GRAY, font=('Arial', 8, 'italic'), padx=10)
-                self.tooltip_hint_lbl.pack(fill="x", pady=(0, 8))
-
-                # Allow dragging a pinned tooltip card to reposition it, or clicking to unpin
-                drag_state = {"x": 0, "y": 0, "moved": False}
-
-                def on_tip_press(e):
-                    drag_state["x"] = e.x_root - self.tooltip.winfo_x()
-                    drag_state["y"] = e.y_root - self.tooltip.winfo_y()
-                    drag_state["moved"] = False
-
-                def on_tip_drag(e):
-                    if not self.tooltip_frozen:
-                        return
-                    drag_state["moved"] = True
-                    nx = e.x_root - drag_state["x"]
-                    ny = e.y_root - drag_state["y"]
-                    self.tooltip.wm_geometry(f"+{nx}+{ny}")
-                    self.tooltip.update_idletasks()
-                    self._update_tooltip_pointer(target_ax, wedge_anchor, border_color)
-
-                def on_tip_release(e):
-                    if not drag_state["moved"]:
-                        self.toggle_tooltip_freeze()
-
-                for widget in self.tooltip.winfo_children() + [self.tooltip]:
-                    widget.bind("<ButtonPress-1>", on_tip_press)
-                    widget.bind("<B1-Motion>", on_tip_drag)
-                    widget.bind("<ButtonRelease-1>", on_tip_release)
-
-                def force_popup_trigger(e):
-                    self.trigger_sanctuary_zoom(display_cat_name, border_color, max_lbl_len, show_breakdown_rows,
-                                                cleaned_subs, remainder, expected_total)
-
-                for component in [header_lbl, body_lbl]:
-                    component.bind("<Button-3>", force_popup_trigger)
-                    component.bind("<Button-2>", force_popup_trigger)
-
-                self.tooltip.update_idletasks()
-                tip_w = self.tooltip.winfo_reqwidth()
-                tip_h = self.tooltip.winfo_reqheight()
-
-                pointer_x = self.root.winfo_pointerx()
-                pointer_y = self.root.winfo_pointery()
-                screen_w = self.root.winfo_screenwidth()
-                screen_h = self.root.winfo_screenheight()
-
-                pos_x = pointer_x + 15 if (pointer_x + 15 + tip_w <= screen_w) else max(10, pointer_x - tip_w - 15)
-                pos_y = pointer_y + 15 if (pointer_y + 15 + tip_h <= screen_h) else max(10, pointer_y - tip_h - 15)
-
-                self.tooltip.wm_geometry(f"+{pos_x}+{pos_y}")
-                self.tooltip.wm_geometry(f"+{pos_x}+{pos_y}")
-                self._pending_tip_anchor = (target_ax, wedge_anchor, border_color)
+        sub_list = []
+        display_cat_name = hovered_label
+        raw_category_key = hovered_label
+        for raw_key, items in self.subcategories.items():
+            if hovered_label == raw_key or hovered_label == self.clean_label_text(raw_key):
+                sub_list = items
+                display_cat_name = self.clean_label_text(raw_key)
+                raw_category_key = raw_key
                 break
 
-    def toggle_tooltip_freeze(self):
-        if self.tooltip_frozen:
-            self.tooltip_frozen = False
-            self._clear_tooltip_pointer()
-            if self.tooltip:
-                self.tooltip.destroy()
-                self.tooltip = None
-        elif self.tooltip:
-            self.tooltip_frozen = True
-            if self.tooltip_hint_lbl and self.tooltip_hint_lbl.winfo_exists():
-                self.tooltip_hint_lbl.config(text="[Pinned — Drag to Move | Click to Unpin]", fg=PINNED_TEAL)
-            if getattr(self, '_pending_tip_anchor', None):
-                self.tooltip.update_idletasks()
-                self._update_tooltip_pointer(*self._pending_tip_anchor)
+        # Identify if this category contains sensitive compensation information
+        is_sensitive = any(
+            token in raw_category_key.upper() for token in ["SALARY", "BENEFIT", "CLERGY", "LAY MIN"])
+
+        # FLAG SEPARATION: Determine whether to show item lines vs showing the overall category math
+        show_breakdown_rows = not (current_profile == "Public Mode (Hide Salaries)" and is_sensitive)
+
+        # Always calculate the true totals from the dataset, completely independent of view locks
+        total_entered = sum(v for _, v in sub_list)
+        remainder = expected_total - total_entered
+
+        max_lbl_len = 13
+        cleaned_subs = []
+        if sub_list:
+            for sub_lbl, sub_val in sub_list:
+                c_lbl = self.clean_label_text(sub_lbl)
+                cleaned_subs.append((c_lbl, sub_val))
+                if show_breakdown_rows:
+                    max_lbl_len = max(max_lbl_len, len(c_lbl))
+
+        # VERTICALLY ALIGNED DOT-LEADER GRID FOR STANDARD TOOLTIP CARDS
+        max_val_len = len(f"${int(remainder if show_breakdown_rows else expected_total):,}")
+        if show_breakdown_rows and cleaned_subs:
+            for _, sub_val in cleaned_subs:
+                max_val_len = max(max_val_len, len(f"${int(sub_val):,}"))
+
+        total_line_width = max_lbl_len + max_val_len + 8
+        # Master repeating pattern (" . . . .") where odd indices are always dots
+        master_grid = (" ." * ((total_line_width // 2) + 2))[:total_line_width]
+        body_text = ""
+
+        def format_aligned_row(lbl, val_str):
+            start_idx = len(lbl) + 1
+            end_idx = total_line_width - len(val_str) - 1
+            # Slice exact vertical column positions from the master grid
+            leader_slice = master_grid[start_idx:end_idx] if end_idx > start_idx else ""
+            return f"{lbl} {leader_slice} {val_str}"
+
+        if show_breakdown_rows and cleaned_subs:
+            for sub_lbl, sub_val in cleaned_subs:
+                body_text += format_aligned_row(sub_lbl, f"${int(sub_val):,}") + "\n"
+
+        rem_str = f"${int(remainder if show_breakdown_rows else expected_total):,}"
+        lbl_str = "Other Balance" if show_breakdown_rows else "Category Total"
+        body_text += format_aligned_row(lbl_str, rem_str)
+        # PROFILE-AWARE DYNAMIC USER INVITATION TEXT GENERATOR
+        if current_profile == "Public Mode (Hide Salaries)" and is_sensitive:
+            action_prompt = "[Drag to Move | Click to Close | Right-Click to Zoom]"
+        else:
+            action_prompt = "[Drag to Move | Click to Close | Double-Click Wedge to Edit]"
+
+        border_color = NEON_CYAN if chart_type == "Income" else NEON_PINK
+
+        self.tooltip = tk.Toplevel(self.root)
+        self.tooltip.wm_overrideredirect(True)
+        self.tooltip.configure(bg=SILVER_TEXT, highlightbackground=border_color, highlightcolor=border_color,
+                               highlightthickness=2, bd=0)
+
+        header_lbl = tk.Label(self.tooltip, text=f"--- {display_cat_name} Ledger ---", bg=SILVER_TEXT,
+                              fg=CHARCOAL_TEXT, font=('Arial', 10, 'bold'), padx=10)
+        header_lbl.pack(fill="x", pady=(8, 4))
+
+        body_lbl = tk.Label(self.tooltip, text=body_text, bg=SILVER_TEXT, fg=CHARCOAL_TEXT,
+                            font=('Consolas', 9, 'bold'), justify="left", padx=10)
+        body_lbl.pack(fill="x", pady=(0, 4))
+
+        self.tooltip_hint_lbl = tk.Label(self.tooltip, text=action_prompt, bg=SILVER_TEXT,
+                                         fg=PINNED_TEAL, font=('Arial', 8, 'italic'), padx=10)
+        self.tooltip_hint_lbl.pack(fill="x", pady=(0, 8))
+
+        # Allow dragging the tooltip card to reposition it, or clicking to dismiss
+        drag_state = {"x": 0, "y": 0, "moved": False}
+
+        def on_tip_press(e):
+            drag_state["x"] = e.x_root - self.tooltip.winfo_x()
+            drag_state["y"] = e.y_root - self.tooltip.winfo_y()
+            drag_state["moved"] = False
+
+        def on_tip_drag(e):
+            drag_state["moved"] = True
+            nx = e.x_root - drag_state["x"]
+            ny = e.y_root - drag_state["y"]
+            self.tooltip.wm_geometry(f"+{nx}+{ny}")
+            self.tooltip.update_idletasks()
+            self._update_tooltip_pointer(target_ax, wedge_anchor, border_color)
+
+        def on_tip_release(e):
+            if not drag_state["moved"]:
+                self._close_active_tooltip()
+
+        for widget in self.tooltip.winfo_children() + [self.tooltip]:
+            widget.bind("<ButtonPress-1>", on_tip_press)
+            widget.bind("<B1-Motion>", on_tip_drag)
+            widget.bind("<ButtonRelease-1>", on_tip_release)
+
+        def force_popup_trigger(e):
+            self.trigger_sanctuary_zoom(display_cat_name, border_color, max_lbl_len, show_breakdown_rows,
+                                        cleaned_subs, remainder, expected_total)
+
+        for component in [header_lbl, body_lbl]:
+            component.bind("<Button-3>", force_popup_trigger)
+            component.bind("<Button-2>", force_popup_trigger)
+
+        self.tooltip.update_idletasks()
+        tip_w = self.tooltip.winfo_reqwidth()
+        tip_h = self.tooltip.winfo_reqheight()
+
+        pointer_x = self.root.winfo_pointerx()
+        pointer_y = self.root.winfo_pointery()
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+
+        pos_x = pointer_x + 15 if (pointer_x + 15 + tip_w <= screen_w) else max(10, pointer_x - tip_w - 15)
+        pos_y = pointer_y + 15 if (pointer_y + 15 + tip_h <= screen_h) else max(10, pointer_y - tip_h - 15)
+
+        self.tooltip.wm_geometry(f"+{pos_x}+{pos_y}")
+        self.tooltip_frozen = True
+        self._active_tip_key = (chart_type, wedge_idx)
+        self._pending_tip_anchor = (target_ax, wedge_anchor, border_color)
+        self.tooltip.update_idletasks()
+        self._update_tooltip_pointer(target_ax, wedge_anchor, border_color)
 
     def handle_click(self, event, chart_type):
-        """FEATURE IMPLEMENTATION: Intercepts single left-clicks to pin/unpin tooltips
+        """FEATURE IMPLEMENTATION: Intercepts single left-clicks to toggle wedge tooltips
         and true double left-clicks to open the category ledger editor.
         """
         if not event.inaxes:
             return
 
+        wedges = self.income_wedges if chart_type == "Income" else self.expense_wedges
+        labels = self.income_labels if chart_type == "Income" else self.expense_labels
+        sizes = self.income_sizes if chart_type == "Income" else self.expense_sizes
+
+        clicked_idx = None
+        for i, w in enumerate(wedges):
+            if i >= len(labels):
+                continue
+            contained, _ = w.contains(event)
+            if contained:
+                clicked_idx = i
+                break
+
         if event.button == 1:
             if getattr(event, 'dblclick', False):
-                # Unfreeze and dismiss tooltip when double-clicking to open the editor
-                self.tooltip_frozen = False
-                if self.tooltip:
-                    self.tooltip.destroy()
-                    self.tooltip = None
-                    self._clear_tooltip_pointer()
+                self._close_active_tooltip()
             else:
-                self.toggle_tooltip_freeze()
+                if clicked_idx is None:
+                    self._close_active_tooltip()
+                elif self._active_tip_key == (chart_type, clicked_idx) and self.tooltip and self.tooltip.winfo_exists():
+                    self._close_active_tooltip()
+                else:
+                    self._open_wedge_tooltip(event, chart_type, clicked_idx)
                 return
 
-        if not getattr(event, 'dblclick', False):
+        if not getattr(event, 'dblclick', False) or clicked_idx is None:
             return
 
         # PUBLIC MODE INTERACTIVE CONFIDENTIALITY GUARD
         current_profile = self.view_profile_var.get()
         if current_profile == "Public Mode (Hide Salaries)":
-            wedges = self.income_wedges if chart_type == "Income" else self.expense_wedges
-            labels = self.income_labels if chart_type == "Income" else self.expense_labels
+            clicked_label = labels[clicked_idx]
+            # Intercept click if category key contains sensitive compensation tokens
+            is_sensitive = any(
+                token in clicked_label.upper() for token in ["SALARY", "BENEFIT", "CLERGY", "LAY MIN"])
+            if is_sensitive:
+                # Silently return and block the editor modal window from ever opening
+                return
 
-            for i, w in enumerate(wedges):
-                if i >= len(labels): continue
-                contained, _ = w.contains(event)
-                if contained:
-                    clicked_label = labels[i]
-
-                    # Intercept click if category key contains sensitive compensation tokens
-                    is_sensitive = any(
-                        token in clicked_label.upper() for token in ["SALARY", "BENEFIT", "CLERGY", "LAY MIN"])
-                    if is_sensitive:
-                        # Silently return and block the editor modal window from ever opening
-                        return
-
-        wedges = self.income_wedges if chart_type == "Income" else self.expense_wedges
-        labels = self.income_labels if chart_type == "Income" else self.expense_labels
-        sizes = self.income_sizes if chart_type == "Income" else self.expense_sizes
-
-        for i, w in enumerate(wedges):
-            if i >= len(labels): continue
-            contained, _ = w.contains(event)
-            if contained:
-                self.open_ledger_modal(labels[i], sizes[i])
-                break
+        self.open_ledger_modal(labels[clicked_idx], sizes[clicked_idx])
 
     def open_ledger_modal(self, category_name, expected_total):
         """Creates scrollable Treeview modal centered cleanly over chart area with predictive selection states.
