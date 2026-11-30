@@ -1742,20 +1742,73 @@ class MonthlyFinancialsView:
         dlg = tk.Toplevel(self.app.root)
         dlg.title("Export Chart Background")
         dlg.configure(bg=MODAL_BG, highlightbackground=NEON_GREEN, highlightthickness=1)
-        dlg.geometry(f"360x210+{self.app.root.winfo_x() + (self.app.root.winfo_width()//2) - 180}+{self.app.root.winfo_y() + (self.app.root.winfo_height()//2) - 105}")
+        dlg.geometry(f"370x265+{self.app.root.winfo_x() + (self.app.root.winfo_width()//2) - 185}+{self.app.root.winfo_y() + (self.app.root.winfo_height()//2) - 132}")
         dlg.transient(self.app.root); dlg.grab_set()
-        tk.Label(dlg, text="CHOOSE EXPORT BACKGROUND STYLE", bg=MODAL_BG, fg=NEON_GREEN, font=('Arial', 10, 'bold')).pack(pady=(15, 6))
-        chosen = {"theme": None}
-        def pick(t): chosen["theme"] = t; dlg.grab_release(); dlg.destroy()
+
+        tk.Label(dlg, text="CHOOSE CHARTS TO EXPORT", bg=MODAL_BG, fg=NEON_CYAN, font=('Arial', 9, 'bold')).pack(pady=(12, 4))
+        scope_var = tk.StringVar(value="both")
+        scope_frame = tk.Frame(dlg, bg=MODAL_BG)
+        scope_frame.pack(pady=(0, 8))
+        for r_lbl, r_val in [("Both", "both"), ("Top Chart", "top"), ("Bottom Chart", "bottom")]:
+            tk.Radiobutton(
+                scope_frame, text=r_lbl, variable=scope_var, value=r_val,
+                bg=MODAL_BG, fg="white", selectcolor=AXIS_GRAY,
+                activebackground=MODAL_BG, activeforeground=NEON_CYAN,
+                font=('Arial', 9, 'bold'), cursor="hand2"
+            ).pack(side="left", padx=8)
+
+        tk.Label(dlg, text="CHOOSE EXPORT BACKGROUND STYLE", bg=MODAL_BG, fg=NEON_GREEN, font=('Arial', 10, 'bold')).pack(pady=(4, 6))
+        chosen = {"theme": None, "scope": "both"}
+        def pick(t):
+            chosen["theme"] = t
+            chosen["scope"] = scope_var.get()
+            dlg.grab_release()
+            dlg.destroy()
+
         for lbl, val, bg, fg in [("Dark Theme (Black)", "dark", DARK_BG, NEON_CYAN), ("White Background (Newsletter / Print)", "white", PURE_WHITE, CHARCOAL_TEXT), ("Transparent Background", "transparent", BUTTON_BG, "white")]:
             tk.Button(dlg, text=lbl, command=lambda v=val: pick(v), bg=bg, fg=fg, font=('Arial', 9, 'bold'), pady=5, cursor="hand2").pack(fill="x", padx=25, pady=3)
         dlg.bind("<Escape>", lambda e: pick(None)); self.app.root.wait_window(dlg)
         if not chosen["theme"]: return
-        out_path = os.path.join(get_user_desktop(), "monthly_financials_chart.png")
+        scope = chosen["scope"]
+        fname_map = {
+            "both": "monthly_financials_chart.png",
+            "top": "monthly_financials_top.png",
+            "bottom": "monthly_financials_bottom.png",
+        }
+        out_path = os.path.join(get_user_desktop(), fname_map.get(scope, "monthly_financials_chart.png"))
+
         try:
             self.redraw_chart(theme=chosen["theme"], force=True)
-            self.fig.savefig(out_path, dpi=200, transparent=(chosen["theme"] == "transparent"), facecolor=self.fig.get_facecolor())
+
+            save_kwargs = {
+                "dpi": 200,
+                "transparent": (chosen["theme"] == "transparent"),
+                "facecolor": self.fig.get_facecolor(),
+            }
+
+            if scope == "top" and self.ax_top is not None and self.ax_bot is not None:
+                self.ax_bot.set_visible(False)
+                self.ax_top.tick_params(axis='x', labelbottom=True)
+                self.ax_top.set_xticklabels([t.get_text() for t in self.ax_bot.get_xticklabels()],
+                                            color=self.ax_top.title.get_color(), fontweight='bold', fontsize=9)
+                save_kwargs["bbox_inches"] = "tight"
+                save_kwargs["pad_inches"] = 0.18
+            elif scope == "bottom" and self.ax_top is not None and self.ax_bot is not None:
+                title_txt = self.ax_top.get_title()
+                title_col = self.ax_top.title.get_color()
+                self.ax_top.set_visible(False)
+                self.ax_bot.set_title(title_txt, color=title_col, fontsize=13.5, fontweight='bold', pad=12)
+                save_kwargs["bbox_inches"] = "tight"
+                save_kwargs["pad_inches"] = 0.18
+
+            self.fig.savefig(out_path, **save_kwargs)
+
+            if scope != "both":
+                # Rebuild axes cleanly so visibility and shared x-tick states reset completely
+                self.fig.clf()
             self.redraw_chart(theme="dark", force=True)
             messagebox.showinfo("Exported", f"Chart saved to Desktop:\n\n{out_path}")
         except Exception as e:
-            self.redraw_chart(theme="dark", force=True); messagebox.showerror("Export Error", str(e))
+            self.fig.clf()
+            self.redraw_chart(theme="dark", force=True)
+            messagebox.showerror("Export Error", str(e))
