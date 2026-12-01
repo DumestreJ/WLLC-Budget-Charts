@@ -1,5 +1,4 @@
-import os
-import tkinter as tk
+from tkinter import messagebox
 from budget_view import BudgetView
 from monthly_financials import MonthlyFinancialsView
 from utility_methods import *  # Imports cleanly from your support module
@@ -10,6 +9,7 @@ class ChurchFinanceApp:
 
     def __init__(self, root):
         self.root = root
+        self.root.withdraw()  # Keep window hidden off-screen until initial layout & pie charts finish rendering
         self.root.title("West Linn Lutheran Church - Financial & Budget Dashboard")
         win_w, win_h = 1280, 800
         scr_w = self.root.winfo_screenwidth()
@@ -46,9 +46,17 @@ class ChurchFinanceApp:
         )
         self.btn_mode_fin.pack(side="left", fill="x", expand=True, padx=(2, 0))
 
-        self.budget_left_frame = tk.Frame(self.left_panel, bg=DARK_BG)
-        self.budget_left_frame.pack(side="top", fill="both", expand=True)
-        self.fin_left_frame = tk.Frame(self.left_panel, bg=DARK_BG)
+        # Container below mode_bar so both left views stay mapped and switch via .lift() instantaneously
+        self.left_content = tk.Frame(self.left_panel, bg=DARK_BG)
+        self.left_content.pack(side="top", fill="both", expand=True)
+
+        self.budget_left_frame = tk.Frame(self.left_content, bg=DARK_BG)
+        self.budget_left_frame.place(x=0, y=0, relwidth=1, relheight=1)
+
+        self.fin_left_frame = tk.Frame(self.left_content, bg=DARK_BG)
+        self.fin_left_frame.place(x=0, y=0, relwidth=1, relheight=1)
+
+        self.budget_left_frame.lift()
 
         # Shared Right Panel Container
         self.right_panel = tk.Frame(self.paned_window, bg=DARK_BG)
@@ -63,6 +71,23 @@ class ChurchFinanceApp:
         # Instantiate both self-contained views
         self.budget_view = BudgetView(self, self.budget_left_frame, self.budget_right_frame)
         self.monthly_view = MonthlyFinancialsView(self, self.fin_left_frame, self.fin_right_frame)
+
+        # Map and maximize invisibly (alpha=0) so Windows never flashes a white frame
+        self.root.attributes("-alpha", 0.0)
+        self.root.deiconify()
+        self.budget_view.force_full_maximize()
+        self.root.update_idletasks()
+        self.budget_view.on_resize(forced=True)
+        self.root.update()
+        self.root.attributes("-alpha", 1.0)
+        self.root.lift()
+        self.root.focus_force()
+
+        if getattr(self.budget_view, "_pending_startup_notice", None):
+            n_title, n_msg = self.budget_view._pending_startup_notice
+            self.budget_view._pending_startup_notice = None
+            self.root.after(50, lambda t=n_title, m=n_msg: messagebox.showinfo(t, m, parent=self.root))
+
         if getattr(self, 'monthly_view', None):
             self.root.after(400, lambda: self.monthly_view.ensure_initialized(silent=True))
 
@@ -111,45 +136,54 @@ class ChurchFinanceApp:
         if mode == "Budget":
             self.btn_mode_budget.config(bg=NEON_CYAN, fg='black')
             self.btn_mode_fin.config(bg=GRID_SLATE, fg=SOFT_GRAY)
-            self.fin_left_frame.pack_forget()
-            self.budget_left_frame.pack(side="top", fill="both", expand=True)
+            self.budget_left_frame.lift()
             self.fin_right_frame.grid_forget()
             self.budget_right_frame.grid(row=0, column=0, sticky="nsew")
             self.budget_view.on_resize(forced=True)
         else:
             self.btn_mode_budget.config(bg=GRID_SLATE, fg=SOFT_GRAY)
             self.btn_mode_fin.config(bg=NEON_PINK, fg='black')
-            self.budget_left_frame.pack_forget()
             self.budget_right_frame.grid_forget()
 
-            # 1. Cover BOTH panels with a dark busy overlay first so no half-drawn widgets flash
-            self.root.config(cursor="watch")
+            first_show = not getattr(self, "_fin_shown_once", False)
+            needs_render = (
+                first_show
+                or getattr(self.monthly_view, "_last_render_sig", None)
+                != self.monthly_view._compute_render_signature("dark")
+            )
+
             busy_right = tk.Frame(self.right_panel, bg=DARK_BG)
             busy_right.grid(row=0, column=0, sticky="nsew")
-            tk.Label(
-                busy_right,
-                text="Rendering Monthly Financials...\nPlease wait",
-                bg=ZOOM_BG, fg=NEON_CYAN,
-                font=('Arial', 13, 'bold'),
-                padx=30, pady=20,
-                highlightbackground=NEON_CYAN, highlightthickness=1
-            ).place(relx=0.5, rely=0.5, anchor="center")
             busy_right.lift()
-            self.root.update()
+
+            if needs_render:
+                self.root.config(cursor="watch")
+                tk.Label(
+                    busy_right,
+                    text="Rendering Monthly Financials...\nPlease wait",
+                    bg=ZOOM_BG, fg=NEON_CYAN,
+                    font=('Arial', 13, 'bold'),
+                    padx=30, pady=20,
+                    highlightbackground=NEON_CYAN, highlightthickness=1
+                ).place(relx=0.5, rely=0.5, anchor="center")
+                self.root.update()
 
             try:
-                # 2. Mount both panels behind the raised overlay while data & Matplotlib build
-                self.fin_left_frame.pack(side="top", fill="both", expand=True)
+                # 2. Bring Monthly Financials left panel to front instantly and mount right chart
+                self.fin_left_frame.lift()
                 self.fin_right_frame.grid(row=0, column=0, sticky="nsew")
                 busy_right.lift()
 
                 # 3. Force Tkinter to finish stretching the canvas & bottom controls before revealing
                 self.root.update_idletasks()
-                self.monthly_view.redraw_chart()
-                self.root.update_idletasks()
+                if needs_render:
+                    self.monthly_view.redraw_chart(force=True)
+                    self.root.update_idletasks()
+                self._fin_shown_once = True
             finally:
                 busy_right.destroy()
-                self.root.config(cursor="")
+                if needs_render:
+                    self.root.config(cursor="")
 
 
 if __name__ == "__main__":

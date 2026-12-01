@@ -1,6 +1,5 @@
-import os
 import sys
-from tkinter import messagebox, ttk
+from tkinter import messagebox
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from utility_methods import *  # Imports cleanly from your support module
 from budget_importer import import_excel_budget
@@ -67,11 +66,9 @@ class BudgetView:
         self.app.paned_window.sash_place(0, 220, 0)
 
         self.root.bind("<Configure>", self.on_resize)
-        self.root.bind("<Map>", lambda e: self.root.after(60, self.force_full_maximize))
         # Forces keyboard focus back to the root window container after Matplotlib draws,
         # completely preventing the startup entry field lockup.
         self.root.after(50, lambda: self.root.focus_force())
-
 
         # Intercepts clicking the native window "X" handle and kills the background engine immediately
         self.root.protocol("WM_DELETE_WINDOW", lambda: (self.root.destroy(), sys.exit()))
@@ -1311,13 +1308,12 @@ class BudgetView:
             # Ensure the text safely locks to "Create" if both paths come up empty
             if hasattr(self, 'btn_save') and self.btn_save:
                 self.btn_save.config(text="Create CSV File")
-            self.root.after(150, lambda: messagebox.showinfo(
+            self._pending_startup_notice = (
                 "Default Budget Data Loaded",
                 "No saved 'budget_data.csv' file was found.\n\n"
                 "Loaded built-in default Budget allocations. Use 'Import Spreadsheet Budget' "
                 "or edit the values on the left, then click 'Create CSV File' to save.",
-                parent=self.root
-            ))
+            )
             return
 
         # If the file path check succeeds and we parse rows, ensure the text reads "Update"
@@ -1373,11 +1369,10 @@ class BudgetView:
             self.loaded_csv_path = os.path.abspath(csv_filename)
             if hasattr(self, 'data_source_var'):
                 self.data_source_var.set("Source: CSV File")
-            self.root.after(150, lambda p=self.loaded_csv_path: messagebox.showinfo(
+            self._pending_startup_notice = (
                 "Default Budget Data Loaded",
-                f"Loaded saved Budget data from:\n\n{p}",
-                parent=self.root
-            ))
+                f"Loaded saved Budget data from:\n\n{self.loaded_csv_path}",
+            )
 
         except Exception as e:
             messagebox.showerror("CSV Load Error", f"Could not parse CSV:\n{str(e)}")

@@ -586,7 +586,7 @@ class MonthlyFinancialsView:
                                       font=('Arial', 9, 'bold'), bd=0, height=2, cursor="hand2")
         self.btn_save_csv.pack(fill="x", pady=4)
 
-        tk.Button(actions_frame, text="Save Chart to Desktop", command=self.prompt_and_export_chart,
+        tk.Button(actions_frame, text="Save Charts to Desktop", command=self.prompt_and_export_chart,
                   bg=NEON_GREEN, fg='black', activebackground=HOVER_GREEN, activeforeground='black',
                   font=('Arial', 9, 'bold'), bd=0, height=2, cursor="hand2").pack(fill="x", pady=4)
 
@@ -668,11 +668,16 @@ class MonthlyFinancialsView:
         self.right_container.bind("<Configure>", lambda e: self.redraw_chart())
 
     def sync_left_scroll_height(self, event=None):
-        self.scroll_canvas.configure(scrollregion=self.scroll_canvas.bbox("all"))
         panel_h = self.left_container.winfo_height()
         if panel_h < 80:
             return
         content_h = self.rows_inner_frame.winfo_reqheight()
+        state_sig = (panel_h, content_h)
+        if getattr(self, "_last_left_scroll_sig", None) == state_sig:
+            return
+        self._last_left_scroll_sig = state_sig
+
+        self.scroll_canvas.configure(scrollregion=self.scroll_canvas.bbox("all"))
         max_canvas_h = max(90, panel_h - 365)
         if content_h <= max_canvas_h:
             self.scroll_canvas.configure(height=content_h)
@@ -682,7 +687,6 @@ class MonthlyFinancialsView:
             self.scroll_canvas.configure(height=max_canvas_h)
             if not self.v_scrollbar.winfo_ismapped():
                 self.v_scrollbar.pack(side="right", fill="y")
-
     def load_initial_financial_data(self):
         exec_dir = os.getcwd()
         cwd_csv = os.path.join(exec_dir, "monthly_financials.csv")
@@ -1643,6 +1647,7 @@ class MonthlyFinancialsView:
         z_can.configure(xscrollcommand=h_sb.set, yscrollcommand=v_sb.set)
         inner_f = tk.Frame(z_canvas := z_can, bg=ZOOM_BG)
         win_id = z_can.create_window((0, 0), window=inner_f, anchor="nw")
+
         def sync_vp(e=None):
             inner_f.update_idletasks(); z_can.update_idletasks()
             z_can.configure(scrollregion=z_can.bbox("all"))
