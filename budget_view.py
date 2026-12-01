@@ -710,7 +710,6 @@ class BudgetView:
         total_line_width = max_lbl_len + max_val_len + 8
         # Master repeating pattern (" . . . .") where odd indices are always dots
         master_grid = (" ." * ((total_line_width // 2) + 2))[:total_line_width]
-        body_text = ""
 
         def format_aligned_row(lbl, val_str):
             start_idx = len(lbl) + 1
@@ -719,13 +718,25 @@ class BudgetView:
             leader_slice = master_grid[start_idx:end_idx] if end_idx > start_idx else ""
             return f"{lbl} {leader_slice} {val_str}"
 
-        if show_breakdown_rows and cleaned_subs:
-            for sub_lbl, sub_val in cleaned_subs:
-                body_text += format_aligned_row(sub_lbl, f"${int(sub_val):,}") + "\n"
+        def build_sorted_body():
+            sort_mode = getattr(self.app, "ledger_sort_mode", "acct")
+            lines = []
+            if show_breakdown_rows and cleaned_subs:
+                ordered_subs = (
+                    sorted(cleaned_subs, key=lambda item: item[1], reverse=True)
+                    if sort_mode == "amount" else cleaned_subs
+                )
+                for sub_lbl, sub_val in ordered_subs:
+                    lines.append(format_aligned_row(sub_lbl, f"${int(sub_val):,}"))
 
-        rem_str = f"${int(remainder if show_breakdown_rows else expected_total):,}"
-        lbl_str = "Other Balance" if show_breakdown_rows else "Category Total"
-        body_text += format_aligned_row(lbl_str, rem_str)
+            rem_str = f"${int(remainder if show_breakdown_rows else expected_total):,}"
+            lbl_str = "Other Balance" if show_breakdown_rows else "Category Total"
+            lines.append(format_aligned_row(lbl_str, rem_str))
+            return "\n".join(lines)
+
+        def get_sort_pill_text():
+            return "Sort: Amount ↓ ⇅" if getattr(self.app, "ledger_sort_mode", "acct") == "amount" else "Sort: Acct # ⇅"
+
         # PROFILE-AWARE DYNAMIC USER INVITATION TEXT GENERATOR
         if current_profile == "Public Mode (Hide Salaries)" and is_sensitive:
             action_prompt = "[Drag to Move | Click to Close | Right-Click to Zoom]"
@@ -741,9 +752,26 @@ class BudgetView:
 
         header_lbl = tk.Label(self.tooltip, text=f"--- {display_cat_name} Ledger ---", bg=SILVER_TEXT,
                               fg=CHARCOAL_TEXT, font=('Arial', 10, 'bold'), padx=10)
-        header_lbl.pack(fill="x", pady=(8, 4))
+        header_lbl.pack(fill="x", pady=(8, 2))
 
-        body_lbl = tk.Label(self.tooltip, text=body_text, bg=SILVER_TEXT, fg=CHARCOAL_TEXT,
+        sort_toggle_btn = None
+        if show_breakdown_rows and len(cleaned_subs) > 1:
+            def on_toggle_sort():
+                cur = getattr(self.app, "ledger_sort_mode", "acct")
+                self.app.ledger_sort_mode = "amount" if cur == "acct" else "acct"
+                sort_toggle_btn.config(text=get_sort_pill_text())
+                body_lbl.config(text=build_sorted_body())
+                self.tooltip.update_idletasks()
+                self._update_tooltip_pointer(target_ax, wedge_anchor, border_color)
+
+            sort_toggle_btn = tk.Button(
+                self.tooltip, text=get_sort_pill_text(), command=on_toggle_sort,
+                bg=CHARCOAL_TEXT, fg=border_color, activebackground=AXIS_GRAY, activeforeground='white',
+                font=('Arial', 8, 'bold'), bd=0, padx=8, pady=1, cursor="hand2"
+            )
+            sort_toggle_btn.pack(pady=(0, 4))
+
+        body_lbl = tk.Label(self.tooltip, text=build_sorted_body(), bg=SILVER_TEXT, fg=CHARCOAL_TEXT,
                             font=('Consolas', 9, 'bold'), justify="left", padx=10)
         body_lbl.pack(fill="x", pady=(0, 4))
 
@@ -755,6 +783,8 @@ class BudgetView:
         drag_state = {"x": 0, "y": 0, "moved": False}
 
         def on_tip_press(e):
+            if e.widget == sort_toggle_btn:
+                return
             drag_state["x"] = e.x_root - self.tooltip.winfo_x()
             drag_state["y"] = e.y_root - self.tooltip.winfo_y()
             drag_state["moved"] = False
@@ -768,10 +798,12 @@ class BudgetView:
             self._update_tooltip_pointer(target_ax, wedge_anchor, border_color)
 
         def on_tip_release(e):
+            if e.widget == sort_toggle_btn:
+                return
             if not drag_state["moved"]:
                 self._close_active_tooltip()
 
-        for widget in self.tooltip.winfo_children() + [self.tooltip]:
+        for widget in [self.tooltip, header_lbl, body_lbl, self.tooltip_hint_lbl]:
             widget.bind("<ButtonPress-1>", on_tip_press)
             widget.bind("<B1-Motion>", on_tip_drag)
             widget.bind("<ButtonRelease-1>", on_tip_release)
@@ -1082,7 +1114,6 @@ class BudgetView:
 
         zoom_width = max_lbl_len + max_val_len + 10
         master_grid = (" ." * ((zoom_width // 2) + 2))[:zoom_width]
-        zoom_body_text = ""
 
         def format_zoom_row(lbl, val_str):
             start_idx = len(lbl) + 1
@@ -1090,19 +1121,46 @@ class BudgetView:
             leader_slice = master_grid[start_idx:end_idx] if end_idx > start_idx else ""
             return f" {lbl} {leader_slice} {val_str}"
 
-        if show_breakdown_rows and cleaned_subs:
-            for s_lbl, s_val in cleaned_subs:
-                zoom_body_text += format_zoom_row(s_lbl, f"${int(s_val):,}") + "\n"
+        def build_zoom_body():
+            sort_mode = getattr(self.app, "ledger_sort_mode", "acct")
+            lines = []
+            if show_breakdown_rows and cleaned_subs:
+                ordered_subs = (
+                    sorted(cleaned_subs, key=lambda item: item[1], reverse=True)
+                    if sort_mode == "amount" else cleaned_subs
+                )
+                for s_lbl, s_val in ordered_subs:
+                    lines.append(format_zoom_row(s_lbl, f"${int(s_val):,}"))
 
-        z_rem_str = f"${int(remainder if show_breakdown_rows else expected_total):,}"
-        z_lbl_str = "Other Balance" if show_breakdown_rows else "Category Total"
-        zoom_body_text += format_zoom_row(z_lbl_str, z_rem_str)
+            z_rem_str = f"${int(remainder if show_breakdown_rows else expected_total):,}"
+            z_lbl_str = "Other Balance" if show_breakdown_rows else "Category Total"
+            lines.append(format_zoom_row(z_lbl_str, z_rem_str))
+            return "\n".join(lines)
+
+        def get_zoom_sort_text():
+            return "Sort: Amount ↓ ⇅" if getattr(self.app, "ledger_sort_mode", "acct") == "amount" else "Sort: Acct # ⇅"
 
         # BUILD HEADER, FOOTER + HINT FIRST, THEN ADAPTIVE VIEWPORT
         tk.Frame(self.zoom_modal, bg=ZOOM_BG, height=20).pack(side="top")
         title_lbl = tk.Label(self.zoom_modal, text=f" {display_cat_name.upper()} LEDGER ", bg=ZOOM_BG, fg='white', font=('Arial', 16, 'bold'))
         title_lbl.pack(side="top", fill="x", padx=30, pady=4)
-        tk.Frame(self.zoom_modal, height=2, bg=border_color).pack(side="top", fill="x", padx=35, pady=(2, 10))
+        tk.Frame(self.zoom_modal, height=2, bg=border_color).pack(side="top", fill="x", padx=35, pady=(2, 8))
+
+        zoom_sort_btn = None
+        if show_breakdown_rows and len(cleaned_subs) > 1:
+            def toggle_zoom_sort():
+                cur = getattr(self.app, "ledger_sort_mode", "acct")
+                self.app.ledger_sort_mode = "amount" if cur == "acct" else "acct"
+                zoom_sort_btn.config(text=get_zoom_sort_text())
+                m_body.config(text=build_zoom_body())
+                resize_and_center_modal()
+
+            zoom_sort_btn = tk.Button(
+                self.zoom_modal, text=get_zoom_sort_text(), command=toggle_zoom_sort,
+                bg=CHARCOAL_TEXT, fg=border_color, activebackground=AXIS_GRAY, activeforeground='white',
+                font=('Arial', 9, 'bold'), bd=1, relief="solid", padx=10, pady=2, cursor="hand2"
+            )
+            zoom_sort_btn.pack(side="top", pady=(0, 6))
 
         def close_modal(*args):
             if hasattr(self, 'zoom_modal') and self.zoom_modal:
@@ -1111,7 +1169,8 @@ class BudgetView:
                 self.zoom_modal = None
             self.modal_active = False
 
-        manual_sized = {"active": False}
+        saved_size = getattr(self.app, "zoom_manual_size", None)
+        manual_sized = {"active": saved_size is not None, "size": saved_size}
 
         # Pack footer container at bottom so both the hint and close button always stay visible
         footer_frame = tk.Frame(self.zoom_modal, bg=ZOOM_BG)
@@ -1126,12 +1185,14 @@ class BudgetView:
             drag_resize["w"], drag_resize["h"] = self.zoom_modal.winfo_width(), self.zoom_modal.winfo_height()
 
         def on_grip_drag(e):
-            manual_sized["active"] = True
             aw, ah = self.root.winfo_width(), self.root.winfo_height()
             cx = self.root.winfo_rootx() + (aw // 2)
             cy = self.root.winfo_rooty() + (ah // 2)
             nw = min(max(340, drag_resize["w"] + (e.x_root - drag_resize["x"]) * 2), max(360, aw - 20))
             nh = min(max(220, drag_resize["h"] + (e.y_root - drag_resize["y"]) * 2), max(240, ah - 20))
+            manual_sized["active"] = True
+            manual_sized["size"] = (nw, nh)
+            self.app.zoom_manual_size = (nw, nh)
             self.zoom_modal.geometry(f"{nw}x{nh}+{cx - (nw // 2)}+{cy - (nh // 2)}")
             configure_adaptive_viewports()
 
@@ -1162,7 +1223,7 @@ class BudgetView:
         canvas_win_id = zoom_canvas.create_window((0, 0), window=inner_content_frame, anchor="nw")
 
         # High-Contrast Ledger Body Label (Consolas Bold 14pt)
-        m_body = tk.Label(inner_content_frame, text=zoom_body_text, bg=ZOOM_BG, fg=SILVER_TEXT,
+        m_body = tk.Label(inner_content_frame, text=build_zoom_body(), bg=ZOOM_BG, fg=SILVER_TEXT,
                           font=('Consolas', self.zoom_font_size, 'bold'), justify="left")
         m_body.pack(padx=10, pady=10)
 
@@ -1205,7 +1266,12 @@ class BudgetView:
 
         def resize_and_center_modal():
             """Recalculates exact modal dimensions for the current font size and centers on screen."""
-            if manual_sized["active"]:
+            if manual_sized["active"] and manual_sized["size"]:
+                app_w, app_h = self.root.winfo_width(), self.root.winfo_height()
+                app_x, app_y = self.root.winfo_x(), self.root.winfo_y()
+                nw = min(manual_sized["size"][0], max(360, app_w - 20))
+                nh = min(manual_sized["size"][1], max(240, app_h - 20))
+                self.zoom_modal.geometry(f"{nw}x{nh}+{app_x + (app_w - nw) // 2}+{app_y + (app_h - nh) // 2}")
                 self.zoom_modal.update_idletasks()
                 configure_adaptive_viewports()
                 return

@@ -1248,6 +1248,14 @@ class MonthlyFinancialsView:
         # 3. Fallback to cleaned uppercase label only when no account number exists
         return re.sub(r'^\d{4}(?:\.\d+)?\s*[·\-–]?\s*', '', u_txt).strip()
 
+    def _acct_sort_key(self, raw_str):
+        """Extracts leading account number (e.g. 4101 or 5210.2) for true ascending account-number sorting."""
+        s = re.sub(r'^\d+-', '', str(raw_str).strip())
+        m = re.match(r'^(\d+(?:\.\d+)?)', s)
+        if m:
+            return (0, float(m.group(1)), s.upper())
+        return (1, 0.0, self.clean_label(s).upper())
+
     def get_aggregated_categories(self, target_idx, line_type):
         """Returns ordered list of category dicts for target month or Cumulative YTD,
         supporting 'Income', 'Expense', and the bottom strip 'Net' P&L summary.
@@ -1361,7 +1369,15 @@ class MonthlyFinancialsView:
                     if norm_key not in cat_map:
                         display_lbl = preferred_labels.get(norm_key, self.clean_label(cat_key))
                         is_sens = any(tok in cat_key.upper() for tok in ["SALARY", "BENEFIT", "CLERGY", "LAY MIN", "PASTOR", "DEACON"])
-                        cat_obj = {"raw_key": norm_key, "label": display_lbl, "total": 0.0, "subs": {}, "locked": (profile == "Public Mode (Hide Salaries)" and is_sens)}
+                        cat_obj = {
+                            "raw_key": norm_key,
+                            "acct_key": self._acct_sort_key(cat_key),
+                            "label": display_lbl,
+                            "total": 0.0,
+                            "subs": {},
+                            "sub_acct_keys": {},
+                            "locked": (profile == "Public Mode (Hide Salaries)" and is_sens),
+                        }
                         cat_map[norm_key] = cat_obj
                         ordered_cats.append(cat_obj)
 
@@ -1370,6 +1386,8 @@ class MonthlyFinancialsView:
                         norm_sub = self.clean_label(s_lbl)
                         c_obj["total"] += s_val
                         c_obj["subs"][norm_sub] = c_obj["subs"].get(norm_sub, 0.0) + s_val
+                        if norm_sub not in c_obj["sub_acct_keys"]:
+                            c_obj["sub_acct_keys"][norm_sub] = self._acct_sort_key(s_lbl)
 
         tot_label = f"YTD {line_type} thru {active_recs[target_idx]['month']}" if is_cumulative else f"Total {line_type}"
         return ordered_cats, tot_label, total_val
@@ -1464,23 +1482,61 @@ class MonthlyFinancialsView:
             self.canvas.draw_idle()
 
         cats, tot_label, total_val = self.get_aggregated_categories(idx, line_type)
-        rows = [(c["label"], c["total"]) for c in cats] + [(tot_label, total_val)]
-        max_lbl_len = max(len(r[0]) for r in rows)
-        max_val_len = max(len(f"${r[1]:,.0f}") for r in rows)
+        base_rows = [(c["label"], c["total"]) for c in cats] + [(tot_label, total_val)]
+        max_lbl_len = max(len(r[0]) for r in base_rows)
+        max_val_len = max(len(f"${r[1]:,.0f}") for r in base_rows)
         total_w = max_lbl_len + max_val_len + 8
         master_grid = (" ." * ((total_w // 2) + 2))[:total_w]
 
-        lines = [f"{lbl} {master_grid[len(lbl)+1:total_w-len(f'${val:,.0f}')-1]} ${val:,.0f}" for lbl, val in rows]
+        can_sort = (line_type != "Net") and (len(cats) > 1)
+
+        def build_sorted_tip_body():
+            sort_mode = getattr(self.app, "ledger_sort_mode", "acct")
+            if can_sort and sort_mode == "amount":
+                ordered_cats = sorted(cats, key=lambda c: c["total"], reverse=True)
+            elif can_sort:
+                ordered_cats = sorted(cats, key=lambda c: c.get("acct_key", (1, 0.0, c["label"])))
+            else:
+                ordered_cats = cats
+            rows = [(c["label"], c["total"]) for c in ordered_cats] + [(tot_label, total_val)]
+            lines = [f"{lbl} {master_grid[len(lbl)+1:total_w-len(f'${val:,.0f}')-1]} ${val:,.0f}" for lbl, val in rows]
+            return "\n".join(lines)
+
+        def get_tip_sort_text():
+            return "Sort: Amount ↓ ⇅" if getattr(self.app, "ledger_sort_mode", "acct") == "amount" else "Sort: Acct # ⇅"
+
         tag_suffix = " (Forecast)" if rec["is_forecast"] else " (Actual)"
         scope_prefix = "YTD thru " if self.chart_mode_var.get() == "Cumulative" else ""
-        body_txt = "\n".join(lines)
 
         self.tooltip = tk.Toplevel(self.app.root)
         self.tooltip.wm_overrideredirect(True)
         self.tooltip.configure(bg=SILVER_TEXT, highlightbackground=border_color, highlightcolor=border_color,
                                highlightthickness=2, bd=0)
-        tk.Label(self.tooltip, text=f"--- {scope_prefix}{rec['month']} {line_type}{tag_suffix} ---", bg=SILVER_TEXT, fg=CHARCOAL_TEXT, font=('Arial', 10, 'bold'), padx=10).pack(fill="x", pady=(8, 4))
-        tk.Label(self.tooltip, text=body_txt, bg=SILVER_TEXT, fg=CHARCOAL_TEXT, font=('Consolas', 9, 'bold'), justify="left", padx=10).pack(fill="x", pady=(0, 4))
+        hdr_lbl = tk.Label(self.tooltip, text=f"--- {scope_prefix}{rec['month']} {line_type}{tag_suffix} ---", bg=SILVER_TEXT, fg=CHARCOAL_TEXT, font=('Arial', 10, 'bold'), padx=10)
+        hdr_lbl.pack(fill="x", pady=(8, 2))
+
+        sort_pill = None
+        if can_sort:
+            def on_toggle_tip_sort():
+                cur = getattr(self.app, "ledger_sort_mode", "acct")
+                self.app.ledger_sort_mode = "amount" if cur == "acct" else "acct"
+                if not self.tooltip_frozen:
+                    self.toggle_tooltip_freeze()
+                sort_pill.config(text=get_tip_sort_text())
+                body_lbl.config(text=build_sorted_tip_body())
+                if getattr(self, '_pending_tip_anchor', None):
+                    self.tooltip.update_idletasks()
+                    self._update_tooltip_pointer(*self._pending_tip_anchor)
+
+            sort_pill = tk.Button(
+                self.tooltip, text=get_tip_sort_text(), command=on_toggle_tip_sort,
+                bg=CHARCOAL_TEXT, fg=border_color, activebackground=AXIS_GRAY, activeforeground='white',
+                font=('Arial', 8, 'bold'), bd=0, padx=8, pady=1, cursor="hand2"
+            )
+            sort_pill.pack(pady=(0, 4))
+
+        body_lbl = tk.Label(self.tooltip, text=build_sorted_tip_body(), bg=SILVER_TEXT, fg=CHARCOAL_TEXT, font=('Consolas', 9, 'bold'), justify="left", padx=10)
+        body_lbl.pack(fill="x", pady=(0, 4))
         self.tooltip_hint_lbl = tk.Label(self.tooltip, text="[Left-Click to Pin | Right-Click to Zoom]", bg=SILVER_TEXT, fg=AXIS_GRAY, font=('Arial', 8, 'italic'), padx=10)
         self.tooltip_hint_lbl.pack(fill="x", pady=(0, 8))
 
@@ -1488,6 +1544,8 @@ class MonthlyFinancialsView:
         drag_state = {"x": 0, "y": 0, "moved": False}
 
         def on_tip_press(e):
+            if e.widget == sort_pill:
+                return
             drag_state["x"] = e.x_root - self.tooltip.winfo_x()
             drag_state["y"] = e.y_root - self.tooltip.winfo_y()
             drag_state["moved"] = False
@@ -1504,6 +1562,8 @@ class MonthlyFinancialsView:
                 self._update_tooltip_pointer(*self._pending_tip_anchor)
 
         def on_tip_release(e):
+            if e.widget == sort_pill:
+                return
             if not drag_state["moved"]:
                 self.toggle_tooltip_freeze()
 
@@ -1516,7 +1576,7 @@ class MonthlyFinancialsView:
                 self.tooltip = None
             self.open_sanctuary_zoom(idx, rec, line_type)
 
-        for w in self.tooltip.winfo_children() + [self.tooltip]:
+        for w in [self.tooltip, hdr_lbl, body_lbl, self.tooltip_hint_lbl]:
             w.bind("<ButtonPress-1>", on_tip_press)
             w.bind("<B1-Motion>", on_tip_drag)
             w.bind("<ButtonRelease-1>", on_tip_release)
@@ -1583,7 +1643,8 @@ class MonthlyFinancialsView:
 
         cats, tot_label, total_val = self.get_aggregated_categories(idx, line_type)
         expanded_keys = set()
-        manual_sized = {"active": False}
+        saved_size = getattr(self.app, "zoom_manual_size", None)
+        manual_sized = {"active": saved_size is not None, "size": saved_size}
 
         if line_type == "Net":
             border_color = NEON_GREEN if total_val >= 0 else NEON_RED
@@ -1602,6 +1663,26 @@ class MonthlyFinancialsView:
         title_lbl = tk.Label(self.zoom_modal, text=modal_title, bg=ZOOM_BG, fg='white', font=('Arial', 16, 'bold'))
         title_lbl.pack(side="top", fill="x", padx=30, pady=4)
         tk.Frame(self.zoom_modal, height=2, bg=border_color).pack(side="top", fill="x", padx=35, pady=(2, 8))
+
+        can_sort = (line_type != "Net") and (len(cats) > 1)
+
+        def get_zoom_sort_text():
+            return "Sort: Amount ↓ ⇅" if getattr(self.app, "ledger_sort_mode", "acct") == "amount" else "Sort: Acct # ⇅"
+
+        zoom_sort_btn = None
+        if can_sort:
+            def toggle_zoom_sort():
+                cur = getattr(self.app, "ledger_sort_mode", "acct")
+                self.app.ledger_sort_mode = "amount" if cur == "acct" else "acct"
+                zoom_sort_btn.config(text=get_zoom_sort_text())
+                render_accordion_rows()
+
+            zoom_sort_btn = tk.Button(
+                self.zoom_modal, text=get_zoom_sort_text(), command=toggle_zoom_sort,
+                bg=CHARCOAL_TEXT, fg=border_color, activebackground=AXIS_GRAY, activeforeground='white',
+                font=('Arial', 9, 'bold'), bd=1, relief="solid", padx=10, pady=2, cursor="hand2"
+            )
+            zoom_sort_btn.pack(side="top", pady=(0, 6))
 
         def close_modal(*args):
             if self.zoom_modal:
@@ -1622,12 +1703,14 @@ class MonthlyFinancialsView:
             drag_resize["w"], drag_resize["h"] = self.zoom_modal.winfo_width(), self.zoom_modal.winfo_height()
 
         def on_grip_drag(e):
-            manual_sized["active"] = True
             aw, ah = self.app.root.winfo_width(), self.app.root.winfo_height()
             cx = self.app.root.winfo_rootx() + (aw // 2)
             cy = self.app.root.winfo_rooty() + (ah // 2)
             nw = min(max(340, drag_resize["w"] + (e.x_root - drag_resize["x"]) * 2), max(360, aw - 20))
             nh = min(max(220, drag_resize["h"] + (e.y_root - drag_resize["y"]) * 2), max(240, ah - 20))
+            manual_sized["active"] = True
+            manual_sized["size"] = (nw, nh)
+            self.app.zoom_manual_size = (nw, nh)
             self.zoom_modal.geometry(f"{nw}x{nh}+{cx - (nw // 2)}+{cy - (nh // 2)}")
             sync_vp()
 
@@ -1659,7 +1742,12 @@ class MonthlyFinancialsView:
             z_can.coords(win_id, max(0, (cw - rw) // 2) if rw <= cw + 4 else 0, 0)
 
         def resize_modal():
-            if manual_sized["active"]:
+            if manual_sized["active"] and manual_sized["size"]:
+                aw, ah = self.app.root.winfo_width(), self.app.root.winfo_height()
+                ax, ay = self.app.root.winfo_x(), self.app.root.winfo_y()
+                nw = min(manual_sized["size"][0], max(360, aw - 20))
+                nh = min(manual_sized["size"][1], max(240, ah - 20))
+                self.zoom_modal.geometry(f"{nw}x{nh}+{ax + (aw - nw) // 2}+{ay + (ah - nh) // 2}")
                 self.zoom_modal.update_idletasks(); sync_vp()
                 return
             self.zoom_modal.update_idletasks(); inner_f.update_idletasks()
@@ -1673,8 +1761,16 @@ class MonthlyFinancialsView:
             for w in inner_f.winfo_children():
                 w.destroy()
 
+            sort_mode = getattr(self.app, "ledger_sort_mode", "acct")
+            if can_sort and sort_mode == "amount":
+                ordered_cats = sorted(cats, key=lambda c: c["total"], reverse=True)
+            elif can_sort:
+                ordered_cats = sorted(cats, key=lambda c: c.get("acct_key", (1, 0.0, c["label"])))
+            else:
+                ordered_cats = cats
+
             display_rows = []
-            for c in cats:
+            for c in ordered_cats:
                 sub_keys = list(c["subs"].keys())
                 has_subs = len(sub_keys) > 1 or (
                     len(sub_keys) == 1 and self.clean_label(sub_keys[0]).strip().upper() != c["label"].strip().upper()
@@ -1683,7 +1779,13 @@ class MonthlyFinancialsView:
                 prefix = "🔒 " if c["locked"] else (("▼ " if is_exp else "▶ ") if has_subs else "  ")
                 display_rows.append((f"{prefix}{c['label']}", c["total"], True, c["raw_key"], has_subs and not c["locked"]))
                 if is_exp and not c["locked"]:
-                    for s_raw, s_val in c["subs"].items():
+                    sub_items = list(c["subs"].items())
+                    sub_ak = c.get("sub_acct_keys", {})
+                    if sort_mode == "amount":
+                        sub_items = sorted(sub_items, key=lambda item: item[1], reverse=True)
+                    else:
+                        sub_items = sorted(sub_items, key=lambda item: sub_ak.get(item[0], (1, 0.0, item[0].upper())))
+                    for s_raw, s_val in sub_items:
                         display_rows.append((f"    • {self.clean_label(s_raw)}", s_val, False, None, False))
 
             display_rows.append((f"  {tot_label}", total_val, True, None, False))

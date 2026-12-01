@@ -21,6 +21,8 @@ class ChurchFinanceApp:
         self.root.configure(bg=DARK_BG)
 
         self.active_mode_var = tk.StringVar(value="Budget")
+        self.ledger_sort_mode = "acct"  # Shared session sort state: "acct" (account #) or "amount" (high -> low)
+        self.zoom_manual_size = None    # Shared (width, height) when user drags Sanctuary Zoom corner grip
 
         self.paned_window = tk.PanedWindow(self.root, orient=tk.HORIZONTAL, bg=GRID_SLATE, sashwidth=4, bd=0)
         self.paned_window.pack(fill="both", expand=True)
