@@ -1,5 +1,5 @@
 import sys
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from utility_methods import *  # Imports cleanly from your support module
 from budget_importer import import_excel_budget
@@ -71,7 +71,7 @@ class BudgetView:
         self.root.after(50, lambda: self.root.focus_force())
 
         # Intercepts clicking the native window "X" handle and kills the background engine immediately
-        self.root.protocol("WM_DELETE_WINDOW", lambda: (self.root.destroy(), sys.exit()))
+        self.root.protocol("WM_DELETE_WINDOW", lambda: (plt.close("all"), self.root.destroy(), sys.exit(0)))
 
     def force_full_maximize(self):
         """Forces a clean layout bypass to ensure charts auto-maximize on full screen handles."""
@@ -99,7 +99,6 @@ class BudgetView:
         self.scroll_canvas.pack(side="left", fill="both", expand=True)
 
         # CUSTOM DARK STYLE: Use a ttk Scrollbar to mute the bright background color
-        from tkinter import ttk
         style = ttk.Style()
         style.theme_use('clam')
         style.configure("Dark.Vertical.TScrollbar",
@@ -274,7 +273,6 @@ class BudgetView:
         tk.Label(config_frame, text="View Profile:", bg=DARK_BG, fg=SOFT_GRAY,
                  font=('Arial', 9, 'bold')).pack(side="left", padx=(5, 5))
 
-        from tkinter import ttk
         profile_combo = ttk.Combobox(
             config_frame, textvariable=self.view_profile_var,
             values=["Bookkeeper Mode (Full Details)", "Public Mode (Hide Salaries)", "Silence All Tooltips"],

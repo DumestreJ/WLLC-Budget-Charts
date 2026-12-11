@@ -1,9 +1,6 @@
 import csv
-import os
 import re
-import tkinter as tk
 from tkinter import messagebox, ttk
-import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from monthly_importer import import_financial_spreadsheet
