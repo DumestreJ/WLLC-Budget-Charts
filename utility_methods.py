@@ -588,8 +588,11 @@ def show_import_help(parent, title, guide_text):
 
     def on_wheel(event):
         if inner.winfo_reqheight() > canvas.winfo_height():
-            step = 1 if (event.num == 5 or event.delta < 0) else -1
-            canvas.yview_scroll(step, "units")
+            # Modified to be better compatible with Windows and MacOS
+            if getattr(event, "num", None) == 5 or getattr(event, "delta", 0) < 0:
+                canvas.yview_scroll(1, "units")
+            elif getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0:
+                canvas.yview_scroll(-1, "units")
 
     help_win.bind("<MouseWheel>", on_wheel)
     help_win.bind("<Button-4>", on_wheel)
